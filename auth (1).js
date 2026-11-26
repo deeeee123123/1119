@@ -1,5 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { getFirestore, collection, getDocs, doc, writeBatch } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 const gate = document.querySelector("#authGate");
 const planner = document.querySelector("#plannerApp");
@@ -42,6 +43,30 @@ try {
   if (location.protocol !== "https:" && location.hostname !== "localhost") throw new Error("請透過 GitHub Pages HTTPS 網址開啟網站，再使用 Google 登入。");
   const app = initializeApp(window.FIREBASE_CONFIG);
   const auth = getAuth(app);
+  const db = getFirestore(app);
+  window.firebaseCloud = {
+    async loadTasks(uid) {
+      const snapshot = await getDocs(collection(db, "users", uid, "events"));
+      return snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
+    },
+    async saveTasks(uid, tasks) {
+      const events = collection(db, "users", uid, "events");
+      const snapshot = await getDocs(events);
+      const taskIds = new Set(tasks.map(task => task.id));
+      const operations = [
+        ...snapshot.docs.filter(item => !taskIds.has(item.id)).map(item => ({ type: "delete", ref: item.ref })),
+        ...tasks.map(task => ({ type: "set", ref: doc(db, "users", uid, "events", task.id), data: task }))
+      ];
+      for (let start = 0; start < operations.length; start += 450) {
+        const batch = writeBatch(db);
+        for (const operation of operations.slice(start, start + 450)) {
+          if (operation.type === "delete") batch.delete(operation.ref);
+          else batch.set(operation.ref, operation.data);
+        }
+        await batch.commit();
+      }
+    }
+  };
   auth.useDeviceLanguage();
   logout.addEventListener("click", () => signOut(auth).catch(showError));
   login.addEventListener("click", async () => {
