@@ -1,6 +1,8 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
-import { getFirestore, collection, getDocs, doc, writeBatch } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import { getFirestore, collection, getDocs, doc, writeBatch } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js";
+import { getAI, getGenerativeModel, GoogleAIBackend } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-ai.js";
 
 const gate = document.querySelector("#authGate");
 const planner = document.querySelector("#plannerApp");
@@ -8,6 +10,8 @@ const message = document.querySelector("#authMessage");
 const login = document.querySelector("#googleLogin");
 const logout = document.querySelector("#logout");
 const userLabel = document.querySelector("#userLabel");
+const aiToggle = document.querySelector("#aiToggle");
+const aiPanel = document.querySelector("#aiPanel");
 
 function updateAuthState(user) {
   const nextUser = user || null;
@@ -18,6 +22,8 @@ function updateAuthState(user) {
   const signedIn = !!nextUser;
   gate.hidden = signedIn;
   planner.hidden = !signedIn;
+  aiToggle.hidden = !signedIn;
+  if (!signedIn) aiPanel.hidden = true;
   login.hidden = signedIn;
   login.disabled = false;
   if (nextUser) {
@@ -41,9 +47,42 @@ function showError(error) {
 try {
   if (!window.FIREBASE_CONFIG) throw new Error("尚未設定 Firebase Web App 設定值。");
   if (location.protocol !== "https:" && location.hostname !== "localhost") throw new Error("請透過 GitHub Pages HTTPS 網址開啟網站，再使用 Google 登入。");
-  const app = initializeApp(window.FIREBASE_CONFIG);
+  const { appCheckSiteKey = "", ...firebaseConfig } = window.FIREBASE_CONFIG;
+  const app = initializeApp(firebaseConfig);
+  let appCheckReady = false;
+  if (appCheckSiteKey) {
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true
+      });
+      appCheckReady = true;
+    } catch (error) {
+      console.error("Firebase App Check 初始化失敗", error);
+    }
+  }
   const auth = getAuth(app);
   const db = getFirestore(app);
+  const ai = getAI(app, { backend: new GoogleAIBackend() });
+  const model = getGenerativeModel(ai, {
+    model: "gemini-4-hydrogen",
+    systemInstruction: "你是日常 Planner 的繁體中文行程助理。根據使用者提供的行程資料回答問題，日期時間以 Asia/Taipei 為準。資料只供查詢與規劃建議，絕不聲稱已替使用者新增、修改或刪除行程。若行程資料沒有答案，請坦白說明。回覆簡潔、友善，必要時使用條列。"
+  });
+  window.firebaseAI = {
+    configured: appCheckReady,
+    async ask(question, tasks, history = []) {
+      if (!appCheckReady) throw new Error("尚未設定網站 App Check。請到 Firebase Console 的 App Check 為網站註冊 reCAPTCHA Enterprise，並把 Site key 填入 firebase-config (1).js 的 appCheckSiteKey。");
+      const taskContext = JSON.stringify(tasks.slice(0, 150));
+      const context = `今天是 ${new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "full" }).format(new Date())}。以下是使用者的行程資料（JSON，最多 150 筆）：\n${taskContext}`;
+      const recent = history.slice(-8);
+      if (recent[0]?.role === "model") recent.shift();
+      const recentHistory = recent.map(item => ({ role: item.role, parts: [{ text: item.text }] }));
+      const chat = model.startChat({ history: [{ role: "user", parts: [{ text: context }] }, { role: "model", parts: [{ text: "我已讀取目前提供的行程資料，可以回答查詢或提供安排建議。" }] }, ...recentHistory] });
+      const result = await chat.sendMessage(question);
+      return result.response.text();
+    }
+  };
+  window.dispatchEvent(new Event("firebase-ai-ready"));
   window.firebaseCloud = {
     async loadTasks(uid) {
       const snapshot = await getDocs(collection(db, "users", uid, "events"));
